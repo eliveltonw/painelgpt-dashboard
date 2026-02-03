@@ -1,0 +1,530 @@
+1) Objetivo real do Dashboard (pra guiar todas as decisões)
+1.1 Foco principal: “Monitor Geraldo”
+
+Encontrar rápido, por restaurante/categoria/item:
+
+Sem foto
+
+Sem descrição
+
+Sem preço (incluindo “preço faltando em algum tamanho”)
+
+1.2 iFood é acessório (preenchimento)
+
+Quando faltar algo no Geraldo, o painel:
+
+mostra a fonte iFood (se houver match) e entrega botões de “copiar”
+
+se não houver match, deixa “pendente” para o usuário confirmar depois (mas aparece igual)
+
+2) “Endereços” (linkagem) — o que vai existir e como resolver 100%
+
+Aqui é onde teu plano precisava ficar mais amarrado: todo item precisa saber “de onde veio” e “para onde clicar”.
+
+2.1 Níveis de links (não inventar deep link frágil)
+Nível Restaurante (sempre confiável)
+
+Sua tabela restaurantes já tem:
+
+geraldo_link e vitrine_link 
+
+api-documentation
+
+
+E no JSON do Geraldo aparece também restaurante_link além do menu link. 
+
+11359_geraldo_formigas-shawarmas
+
+✅ Ações no card do restaurante (Home):
+
+“Abrir Geraldo (menu)”
+
+“Abrir Geraldo (restaurante)”
+
+“Abrir Vitrine”
+
+“Abrir iFood” (se existir o endereço)
+
+Recomendação prática: além do ifood_uuid, guarde um ifood_link completo na tabela restaurantes. Porque URL do iFood geralmente inclui cidade/bairro/slug e isso não dá pra deduzir 100% só pelo UUID sem fazer crawling.
+
+Nível Item (link “de verdade” = imagem + contexto)
+
+Deep link direto no painel do Geraldo para um item específico pode variar muito (às vezes nem existe URL estável).
+Então no item você vai ter:
+
+link garantido da imagem (imagem_url)
+
+contexto: restaurante + categoria + nome + origem_id
+
+ação: “Abrir restaurante no Geraldo e destacar item pelo nome/origem_id na busca do painel” (no seu front)
+
+No iFood o item tem id, image_url, details, price, etc. 
+
+11359_menu_20517f33-438a-45f9-8…
+
+
+E vários itens podem ter image_url: null. 
+
+11359_menu_20517f33-438a-45f9-8…
+
+✅ Ações por item (no painel):
+
+“Abrir imagem”
+
+“Copiar nome”
+
+“Copiar descrição”
+
+“Copiar preço”
+
+“Copiar IDs (origem_id / item_id)”
+
+“Abrir restaurante no Geraldo” (e o item já vem “marcado” na UI do seu dashboard)
+
+3) API Supabase: padrão de consumo (pra ficar rápido de verdade)
+
+Você tem ~12k itens, então listagem não pode trazer tudo aninhado. A doc já alerta e recomenda “trazer só ids de relações” e paginar. 
+
+api-documentation
+
+
+E reforça: use select explícito + subselect com cautela. 
+
+api-documentation
+
+3.1 Regra de ouro por tela
+
+Home (restaurantes): 1 query (stats prontos)
+
+Detalhe do restaurante (monitor Geraldo): 2 queries (categorias + itens paginado) e preços sob demanda
+
+Matches: 1 query (item_matches paginado) + fetch pontual do item iFood quando expandir
+
+3.2 Endpoints oficiais (REST)
+
+A doc lista os endpoints por tabela e como filtrar/paginar. 
+
+api-documentation
+
+
+item_matches também está documentado. 
+
+api-documentation
+
+4) Plano de implementação “Dashboard fodão” — função por função
+FASE 0 — “Fundação”
+0.1 supabaseClient + padrões de query
+
+Criar wrapper com:
+
+select(fields)
+
+eq, in, ilike
+
+order
+
+range(pageStart, pageEnd) (padrão oficial) 
+
+api-documentation
+
+Cache com React Query (chaves por filtro/página)
+
+0.2 LinkResolver (o módulo dos endereços)
+
+Funções:
+
+getRestaurantLinks(restaurante):
+
+geraldo_menu = restaurante.geraldo_link
+
+vitrine = restaurante.vitrine_link
+
+geraldo_restaurante = (se existir na tabela; se não, guardar como coluna)
+
+ifood = restaurante.ifood_link || null
+
+getItemLinks(item, restaurante):
+
+image = item.imagem_url
+
+contextLink = /restaurantes/:id?highlight=item.origem_id
+
+Isso garante que TODO lugar que renderiza item/restaurante tem links consistentes.
+
+FASE 1 — HOME (Restaurantes) — já com filtros rápidos e links
+1.1 Fonte de dados do Home
+
+Ideal: criar uma view v_restaurant_stats (recomendado), mas se você ainda não quer SQL:
+
+Query em restaurantes + contadores via RPC/view depois.
+
+A doc já recomenda que relações retornem só ids por padrão pra não explodir payload. 
+
+api-documentation
+
+1.2 Componentes do Home
+
+KpiCards (clicáveis)
+
+Total restaurantes
+
+Sem iFood (ifood_link/ifood_uuid vazio)
+
+Itens s/ foto (Geraldo)
+
+Itens s/ desc (Geraldo)
+
+Itens s/ preço (Geraldo)
+
+RestaurantCard
+
+Avatar + nome + ID
+
+Badges: “Sem iFood”, “Com problemas”
+
+Contadores (itens/categorias + faltas)
+
+Menu Links ▾ usando LinkResolver
+
+RestaurantQuickModal (abre do card)
+
+Top categorias com problemas
+
+Botões: “Abrir monitor”, “Abrir itens faltantes”, “Abrir iFood (preencher)”
+
+FASE 2 — Restaurante Detalhe — Monitor Geraldo ⭐ (o coração do produto)
+2.1 Tabs
+
+Monitor Geraldo ⭐
+
+Itens (lista plana)
+
+Categorias
+
+iFood (Preencher)
+
+Matches
+
+2.2 Monitor Geraldo (agrupado por categoria)
+
+Funções do monitor:
+
+filtrar:
+
+sem_foto, sem_desc, sem_preco
+
+busca por nome
+
+categoria
+
+mostrar:
+
+lista de categorias (esquerda) com badge de faltas
+
+lista de itens (direita) com thumb + flags
+
+expand “tamanhos” (sub-linhas)
+
+Importante (tamanhos):
+No JSON do Geraldo aparece precos_por_tamanho com casos de tamanho vazio e preço null. 
+
+11359_geraldo_formigas-shawarmas
+
+
+Então a regra “sem preço” é:
+
+item não tem nenhum preço OU
+
+existe algum tamanho com valor null / ausente OU
+
+tamanho_nome vazio (tratar como “tamanho inválido”)
+
+2.3 Endereços dentro do restaurante
+
+No header do restaurante:
+
+Links do restaurante (geraldo/vitrine/ifood)
+
+No item:
+
+abrir imagem
+
+abrir restaurante no Geraldo (e o painel já destaca o item pelo origem_id)
+
+FASE 3 — Tela Itens Global (auditoria geral)
+
+Objetivo: você abrir e em 2 cliques ver “todos itens sem foto do sistema inteiro”.
+
+3.1 Funções
+
+filtros:
+
+restaurante (multi)
+
+flags (sem foto/desc/preço)
+
+busca
+
+origem (geraldo/ifood)
+
+tabela:
+
+item + categoria + restaurante
+
+thumb
+
+chips de flags
+
+link imagem
+
+3.2 Performance
+
+paginação obrigatória (range) 
+
+api-documentation
+
+select só com colunas necessárias 
+
+api-documentation
+
+FASE 4 — iFood (Preencher faltantes) — acessório inteligente
+
+Aqui o painel para de ser “comparador por vaidade” e vira ferramenta de correção.
+
+4.1 Tela “Preencher faltantes”
+
+Entrada: lista de itens do Geraldo com lacunas (sem foto/desc/preço)
+
+Para cada item:
+
+tenta achar match em item_matches
+
+se tiver:
+
+mostra “cartão iFood sugerido” com:
+
+image_url, details, price 
+
+11359_menu_20517f33-438a-45f9-8…
+
+botões:
+
+“Copiar imagem”
+
+“Copiar descrição”
+
+“Copiar preço”
+
+se não tiver:
+
+mostra “Sem match” + CTA: “Abrir Matches”
+
+FASE 5 — Matches (governança do match)
+
+item_matches já está documentado e pronto pra filtrar por restaurante_id, status, confiança etc. 
+
+api-documentation
+
+5.1 Funções na tela
+
+filtros:
+
+status (auto/confirmado/rejeitado/sem_match)
+
+confianca >= X
+
+match_por
+
+ações por linha:
+
+✅ confirmar
+
+❌ rejeitar
+
+⛔ sem_match (item_ifood_id = null)
+
+🔍 trocar match (manual)
+
+Importante: “auto com confiança baixa aparece igual”, só vem com badge e CTA de confirmar (como você pediu).
+
+FASE 6 — Logs/Sync (opcional mas útil pra operação)
+
+Tabela sync_logs tem endpoint e campos prontos. 
+
+api-documentation
+
+Funções:
+
+ver último sync por restaurante
+
+ver falhas
+
+ver contagem importada
+
+5) O que muda AGORA que a API está habilitada (o ganho real)
+
+Você consegue desenvolver o front com fluxo certo, porque:
+
+dá pra buscar restaurantes e links (geraldo_link, vitrine_link) sem gambiarra 
+
+api-documentation
+
+dá pra paginar itens sem travar o app (range/limit) 
+
+api-documentation
+
+dá pra controlar match via item_matches direto (GET e PATCH) 
+
+api-documentation
+
+e a doc já orienta como evitar payload gigante (select/subselect/paginação) 
+
+api-documentation
+
+
+Checklist sucinto (tarefas em ordem)
+0) Segurança e base
+
+ Rotacionar chaves expostas (service_role) no Supabase
+
+ Criar .env no Vite: VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY
+
+ Configurar supabaseClient.ts
+
+ Instalar libs: router, react-query, tailwind/shadcn, tanstack table
+
+1) Estrutura do app
+
+ Criar Layout: Sidebar + Topbar + Main
+
+ Configurar rotas:
+
+ / (Home/Restaurantes)
+
+ /restaurantes/:id
+
+ /itens
+
+ /categorias
+
+ /logs (opcional)
+
+2) Linkagem forte (“endereços”)
+
+ Implementar LinkResolver:
+
+ links do restaurante (geraldo_menu, vitrine, ifood_link)
+
+ link contextual do item: /restaurantes/:id?highlight=<origem_id|item_id>
+
+ Padronizar LinkMenu (dropdown com 3–4 destinos)
+
+3) HOME (Restaurantes) ⭐
+
+ Query v_restaurant_stats (ou fallback: restaurantes + RPC)
+
+ Componente KpiCards (clicáveis → aplicam filtro)
+
+ Componente RestaurantCard (avatar, nome, id, badges, contadores, links)
+
+ Filtros rápidos Home:
+
+ busca
+
+ só com problemas
+
+ sem iFood
+
+ ordenação
+
+ Paginação + loading states
+
+4) Modal do Restaurante (Resumo)
+
+ Abrir modal ao clicar no card
+
+ Mostrar KPIs do restaurante + top categorias com problemas
+
+ Botões: “Ver Monitor”, “Itens com problema”, “iFood (preencher)”, “Abrir página”
+
+5) Página do Restaurante ⭐
+
+ Header com links + KPIs do restaurante
+
+ Tabs:
+
+ Monitor Geraldo (default)
+
+ Itens
+
+ Categorias
+
+ iFood (Preencher)
+
+ Matches
+
+6) Tab “Monitor Geraldo” (core)
+
+ Carregar categorias + contadores (view v_restaurant_categories_health)
+
+ Carregar itens paginados com flags (view v_restaurant_items_health)
+
+ Filtros: sem foto / sem desc / sem preço / busca / categoria
+
+ ItemCard com thumb/placeholder + expand “tamanhos”
+
+ Highlight via URL (highlight=) pra achar item rápido
+
+7) Tab “iFood (Preencher)” (acessório)
+
+ Mostrar apenas itens do Geraldo com lacunas
+
+ Para cada item, buscar match em item_matches + dados do item iFood (se houver)
+
+ Botões: copiar imagem/descrição/preço
+
+8) Tab “Matches” (governança)
+
+ Listar item_matches por restaurante (paginado)
+
+ Filtros: status, confiança, match_por
+
+ Ações:
+
+ Confirmar (PATCH status=confirmado)
+
+ Rejeitar
+
+ Sem match (item_ifood_id null)
+
+ Trocar match (modal de busca item iFood)
+
+9) Tela Itens Global
+
+ Tabela + filtros (restaurante/categoria/flags/busca)
+
+ Paginação
+
+ Export CSV da visão atual
+
+10) Tela Categorias Global
+
+ Lista/tabela por categoria com contadores
+
+ Filtros + export
+
+11) Logs (opcional)
+
+ Listar sync_logs com filtros
+
+ Viewer de detalhes
+
+12) Acabamento “fodão”
+
+ Persistir filtros no URL
+
+ Presets (“Somente sem foto”, “Sem iFood”, “Auto < 85”)
+
+ Skeleton loaders + empty states
+
+ Performance: reduzir selects, usar range, evitar subselect pesado
